@@ -1,0 +1,256 @@
+# Launcher Leve - arquivo único.
+# Ao ser commitado em .github/workflows/build.yml, o GitHub gera o projeto Android
+# inteiro, compila o APK e publica na aba Releases. Nada mais precisa ser enviado.
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Gerar o projeto Android
+        run: |
+          mkdir -p proj/app/src/main/java/com/leve/launcher proj/app/src/main/res/values
+          cat > proj/settings.gradle <<'__EOF__'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "LauncherLeve"
+          include ':app'
+          __EOF__
+          cat > proj/build.gradle <<'__EOF__'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          __EOF__
+          cat > proj/gradle.properties <<'__EOF__'
+          org.gradle.jvmargs=-Xmx1536m
+          android.nonTransitiveRClass=true
+          __EOF__
+          cat > proj/app/build.gradle <<'__EOF__'
+          plugins { id 'com.android.application' }
+
+          android {
+              namespace 'com.leve.launcher'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.leve.launcher"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled true
+                      shrinkResources true
+                      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+                      signingConfig signingConfigs.debug   // troque por sua chave se for publicar
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+          // Nenhuma dependência: sem AndroidX, sem Kotlin, sem libs.
+          __EOF__
+          cat > proj/app/src/main/AndroidManifest.xml <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <!-- Necessário no Android 11+ para listar os apps com ícone de launcher -->
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Launcher Leve"
+                  android:theme="@style/T">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:excludeFromRecents="true"
+                      android:clearTaskOnLaunch="true"
+                      android:resumeWhilePausing="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          __EOF__
+          cat > proj/app/src/main/res/values/themes.xml <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <!-- Usa o papel de parede do sistema: a launcher não carrega nenhum bitmap -->
+              <style name="T" parent="@android:style/Theme.Wallpaper.NoTitleBar" />
+          </resources>
+          __EOF__
+          cat > proj/app/src/main/java/com/leve/launcher/MainActivity.java <<'__EOF__'
+          package com.leve.launcher;
+
+          import android.app.Activity;
+          import android.content.ComponentName;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.ArrayAdapter;
+          import android.widget.ListView;
+          import android.widget.TextView;
+
+          import java.util.Collections;
+          import java.util.List;
+
+          /**
+           * Launcher mínima: uma Activity, uma ListView, só texto (sem ícones).
+           * A lista só existe na memória enquanto a tela inicial está visível.
+           */
+          public class MainActivity extends Activity {
+
+              private ListView list;
+              private ComponentName[] comps;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  float d = getResources().getDisplayMetrics().density;
+
+                  list = new ListView(this);
+                  list.setDivider(null);
+                  list.setVerticalScrollBarEnabled(false);
+                  list.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                  list.setClipToPadding(false);
+                  list.setPadding((int) (28 * d), (int) (56 * d), (int) (28 * d), (int) (32 * d));
+
+                  list.setOnItemClickListener((p, v, pos, id) -> {
+                      if (comps == null) return;
+                      Intent i = new Intent(Intent.ACTION_MAIN)
+                              .addCategory(Intent.CATEGORY_LAUNCHER)
+                              .setComponent(comps[pos])
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                      | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                      try { startActivity(i); } catch (Exception ignored) { }
+                  });
+
+                  // Toque longo = informações do app (desinstalar, limpar dados, etc.)
+                  list.setOnItemLongClickListener((p, v, pos, id) -> {
+                      if (comps == null) return true;
+                      try {
+                          startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                  Uri.fromParts("package", comps[pos].getPackageName(), null)));
+                      } catch (Exception ignored) { }
+                      return true;
+                  });
+
+                  setContentView(list);
+              }
+
+              @Override
+              protected void onStart() {
+                  super.onStart();
+                  load();
+              }
+
+              @Override
+              protected void onStop() {
+                  super.onStop();
+                  // Libera tudo ao sair da tela inicial
+                  list.setAdapter(null);
+                  comps = null;
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  if (list != null) list.setSelection(0); // botão Home volta ao topo
+              }
+
+              @Override
+              public void onBackPressed() { /* a tela inicial não fecha */ }
+
+              private void load() {
+                  PackageManager pm = getPackageManager();
+                  Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  List<ResolveInfo> r = pm.queryIntentActivities(q, 0);
+                  Collections.sort(r, new ResolveInfo.DisplayNameComparator(pm));
+
+                  int n = r.size();
+                  String[] labels = new String[n];
+                  ComponentName[] c = new ComponentName[n];
+                  for (int i = 0; i < n; i++) {
+                      ResolveInfo ri = r.get(i);
+                      labels[i] = String.valueOf(ri.loadLabel(pm));
+                      c[i] = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+                  }
+                  comps = c;
+
+                  list.setAdapter(new ArrayAdapter<String>(this, 0, labels) {
+                      @Override
+                      public View getView(int pos, View v, ViewGroup parent) {
+                          TextView t = (TextView) v;
+                          if (t == null) {
+                              t = new TextView(getContext());
+                              t.setTextColor(Color.WHITE);
+                              t.setTextSize(20);
+                              t.setSingleLine(true);
+                              t.setShadowLayer(4, 0, 0, Color.BLACK); // legível em qualquer wallpaper
+                              int p = (int) (12 * getResources().getDisplayMetrics().density);
+                              t.setPadding(0, p, 0, p);
+                          }
+                          t.setText(getItem(pos));
+                          return t;
+                      }
+                  });
+              }
+          }
+          __EOF__
+
+      - name: Criar chave de debug
+        run: |
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Compilar APK release
+        working-directory: proj
+        run: gradle assembleRelease --no-daemon
